@@ -1,0 +1,86 @@
+{
+  "name": "Anti-NoShows — Flujo C — No Respuestas",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours"
+            }
+          ]
+        }
+      },
+      "id": "823aa2f8-090d-4f4b-8173-a548c68f2e69",
+      "name": "⏰ Schedule 1h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -288,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Buscar turnos en las próximas 2 horas que no respondieron\nconst response = await this.helpers.httpRequest({\n  method: 'GET',\n  url: 'https://tu-proyecto.supabase.co/rest/v1/appointments?select=*,doctors(name,phone_notify,timezone)&status=eq.reminded&reminder_2h_sent=eq.false',\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json'\n  },\n  json: true\n});\n\nconst turnos = Array.isArray(response) ? response : [];\n\n// Filtrar turnos en las próximas 2 horas\nconst ahora = new Date();\nconst limite = new Date(ahora.getTime() + 2 * 60 * 60000);\n\nconst pendientes = turnos.filter(t => {\n  const hora = new Date(t.appointment_time);\n  return hora > ahora && hora <= limite;\n});\n\nconsole.log(`Turnos sin respuesta en próximas 2h: ${pendientes.length}`);\n\nif (pendientes.length === 0) return [];\n\nreturn pendientes.map(t => {\n  const doctor = t.doctors || {};\n  const tz = doctor.timezone || 'America/Argentina/Buenos_Aires';\n\n  const horaLocal = new Date(t.appointment_time)\n    .toLocaleTimeString('es-AR', {\n      hour: '2-digit',\n      minute: '2-digit',\n      hour12: false,\n      timeZone: tz\n    });\n\n  return {\n    json: {\n      appointment_id: t.id,\n      patient_name: t.patient_name,\n      doctor_name: doctor.name || '',\n      doctor_phone: (doctor.phone_notify || '').replace('+', ''),\n      hora_local: horaLocal\n    }\n  };\n});"
+      },
+      "id": "4c1edd5e-737a-4571-a734-174212615d66",
+      "name": "🔍 Buscar No Respuestas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -48,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const datos = $input.first().json;\n\n// Alerta al médico\ntry {\n  await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'http://TU_IP_VPS:8080/message/sendText/antinoshows-demo',\n    headers: {\n      'apikey': 'TU_EVOLUTION_API_KEY',\n      'Content-Type': 'application/json'\n    },\n    body: {\n      number: datos.doctor_phone,\n      textMessage: {\n        text: `AVISO: ${datos.patient_name} no confirmó su turno de hoy a las ${datos.hora_local}. Sistema Anti-NoShows — Cirujana Digital.`\n      }\n    },\n    json: true\n  });\n} catch(e) {\n  throw new Error(`WhatsApp falló: ${e.message} | doctor_phone: ${datos.doctor_phone}`);\n}\n\n// Update Supabase\ntry {\n  await this.helpers.httpRequest({\n    method: 'PATCH',\n    url: `https://tu-proyecto.supabase.co/rest/v1/appointments?id=eq.${datos.appointment_id}`,\n    headers: {\n      'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n      'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n      'Content-Type': 'application/json',\n      'Prefer': 'return=minimal'\n    },\n    body: { status: 'no_show_risk', reminder_2h_sent: true },\n    json: true\n  });\n} catch(e) {\n  throw new Error(`Supabase PATCH falló: ${e.message} | id: ${datos.appointment_id}`);\n}\n\n// Log\ntry {\n  await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'https://tu-proyecto.supabase.co/rest/v1/reminder_logs',\n    headers: {\n      'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n      'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n      'Content-Type': 'application/json',\n      'Prefer': 'return=minimal'\n    },\n    body: {\n      appointment_id: datos.appointment_id,\n      reminder_type: '2h',\n      status: 'alerted',\n      message_text: 'Alerta enviada al médico — paciente no respondió'\n    },\n    json: true\n  });\n} catch(e) {\n  throw new Error(`Log falló: ${e.message}`);\n}\n\nreturn [{ json: { success: true, patient: datos.patient_name } }];"
+      },
+      "id": "e4943f1f-9b96-4b96-a434-a23175d6d741",
+      "name": "🚨 Alertar Médico y Actualizar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        192,
+        16
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "⏰ Schedule 1h": {
+      "main": [
+        [
+          {
+            "node": "🔍 Buscar No Respuestas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Buscar No Respuestas": {
+      "main": [
+        [
+          {
+            "node": "🚨 Alertar Médico y Actualizar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "a2f4024d-0219-48b6-a855-e219ff21a800",
+  "meta": {
+    "instanceId": "664eef973d19bb526b8da347ed75b3164d5554c763ad1b5e351bf6986bf57bf4"
+  },
+  "id": "dOifow95RXfKb6FR",
+  "tags": []
+}

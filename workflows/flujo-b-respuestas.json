@@ -1,0 +1,293 @@
+{
+  "name": "Anti-NoShows — Flujo B — Respuestas",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-reply",
+        "options": {}
+      },
+      "id": "2114d82d-24d6-48f5-82ea-78851db2f21f",
+      "name": "📩 Webhook WhatsApp",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1520,
+        96
+      ],
+      "webhookId": "whatsapp-reply"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\n\nconst payload = body.cuerpo || body.body || body;\n\nconst rawPhone = (payload.remitente || payload.sender ||\n  payload.datos?.llave?.['Jid remoto'] ||\n  payload.data?.key?.remoteJid || '')\n  .replace('@s.whatsapp.net','').replace('@lid','').replace('@g.us','');\n\n// WhatsApp siempre devuelve el número con el 9 de móvil argentino\n// Guardarlo exactamente como viene para que matchee con Supabase\nconst phone = rawPhone;\n\nconst rawText = payload.datos?.mensaje?.conversación ||\n  payload.datos?.mensaje?.conversation ||\n  payload.data?.message?.conversation ||\n  payload.data?.message?.extendedTextMessage?.text || '';\n\nconst text = rawText.toUpperCase().trim();\n\nlet respuesta = 'CLASIFICAR';\nif (['S', 'SI', 'SÍ', '1'].includes(text)) respuesta = 'S';\nelse if (['N', 'NO', '2'].includes(text)) respuesta = 'N';\n\nconsole.log(`Phone: ${phone} | Texto: ${rawText} | Clasificado: ${respuesta}`);\n\nreturn [{ json: { phone, rawText, respuesta } }];"
+      },
+      "id": "9052a4f8-27c1-4895-a4f7-ae26f30420b4",
+      "name": "🔍 Extraer y Clasificar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1296,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.respuesta }}",
+                    "rightValue": "S",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and",
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "Confirma"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.respuesta }}",
+                    "rightValue": "N",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and",
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "Cancela"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "8a1429d1-5837-4e65-b51d-97222b9b0ef3",
+      "name": "🔀 Switch S/N/Otro",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        -1072,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const datos = $input.first().json;\n\n// Manejar variantes del número argentino (con y sin el 9 de móvil)\nconst phone1 = datos.phone;\nconst phone2 = datos.phone.startsWith('549')\n  ? '54' + datos.phone.slice(3)   // 5491176199680 → 541176199680\n  : '549' + datos.phone.slice(2); // 541176199680  → 5491176199680\n\n// Buscar turno activo con ambas variantes\nconst response = await this.helpers.httpRequest({\n  method: 'GET',\n  url: `https://tu-proyecto.supabase.co/rest/v1/appointments?select=*,doctors(name,phone_notify,timezone)&patient_phone=in.(%2B${phone1},%2B${phone2})&status=eq.reminded&order=appointment_time.asc&limit=1`,\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json'\n  },\n  json: true\n});\n\nconst turnos = Array.isArray(response) ? response : [response];\nif (!turnos.length || !turnos[0].id) {\n  console.log('No se encontró turno activo para:', datos.phone);\n  return [];\n}\n\nconst t = turnos[0];\nconst doctor = t.doctors || {};\nconst tz = doctor.timezone || 'America/Argentina/Buenos_Aires';\n\nconst horaLocal = new Date(t.appointment_time)\n  .toLocaleTimeString('es-AR', {\n    hour: '2-digit',\n    minute: '2-digit',\n    hour12: false,\n    timeZone: tz\n  });\n\n// Confirmar turno en Supabase\nawait this.helpers.httpRequest({\n  method: 'PATCH',\n  url: `https://tu-proyecto.supabase.co/rest/v1/appointments?id=eq.${t.id}`,\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json',\n    'Prefer': 'return=minimal'\n  },\n  body: { status: 'confirmed', patient_response: 'SI' },\n  json: true\n});\n\n// Mensaje de confirmación al paciente\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: 'http://TU_IP_VPS:8080/message/sendText/antinoshows-demo',\n  headers: {\n    'apikey': 'TU_EVOLUTION_API_KEY',\n    'Content-Type': 'application/json'\n  },\n  body: {\n    number: datos.phone,\n    textMessage: {\n      text: `Gracias ${t.patient_name}. Turno confirmado. Lo esperamos a las ${horaLocal} con ${doctor.name}.`\n    }\n  },\n  json: true\n});\n\n// Log\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: 'https://tu-proyecto.supabase.co/rest/v1/reminder_logs',\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json',\n    'Prefer': 'return=minimal'\n  },\n  body: {\n    appointment_id: t.id,\n    reminder_type: t.last_reminder_type || '24h',\n    status: 'confirmed',\n    message_text: 'Paciente confirmó turno'\n  },\n  json: true\n});\n\nreturn [{ json: { success: true, action: 'confirmed', patient: t.patient_name } }];"
+      },
+      "id": "d347faa0-8c58-4c1c-a5e2-322ae28a3986",
+      "name": "✅ Procesar Confirmación",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        48
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const datos = $input.first().json;\n\n// Buscar turno activo del paciente\nconst phone1 = datos.phone;\nconst phone2 = datos.phone.startsWith('549')\n  ? '54' + datos.phone.slice(3)\n  : '549' + datos.phone.slice(2);\n\nconst response = await this.helpers.httpRequest({\n  method: 'GET',\n  url: `https://tu-proyecto.supabase.co/rest/v1/appointments?select=*,doctors(name,phone_notify,timezone)&patient_phone=in.(%2B${phone1},%2B${phone2})&status=eq.reminded&order=appointment_time.asc&limit=1`,\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json'\n  },\n  json: true\n});\nconst turnos = Array.isArray(response) ? response : [response];\nif (!turnos.length || !turnos[0].id) {\n  console.log('No se encontró turno activo para:', datos.phone);\n  return [];\n}\n\nconst t = turnos[0];\nconst doctor = t.doctors || {};\nconst doctorPhone = (doctor.phone_notify || '').replace('+', '');\n\n// Cancelar turno en Supabase\nawait this.helpers.httpRequest({\n  method: 'PATCH',\n  url: `https://tu-proyecto.supabase.co/rest/v1/appointments?id=eq.${t.id}`,\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json',\n    'Prefer': 'return=minimal'\n  },\n  body: { status: 'cancelled', patient_response: 'NO' },\n  json: true\n});\n\n// Mensaje al paciente\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: 'http://TU_IP_VPS:8080/message/sendText/antinoshows-demo',\n  headers: {\n    'apikey': 'TU_EVOLUTION_API_KEY',\n    'Content-Type': 'application/json'\n  },\n  body: {\n    number: datos.phone,\n    textMessage: {\n      text: 'Entendemos. Su turno ha sido cancelado. Para reagendar comuníquese con el consultorio.'\n    }\n  },\n  json: true\n});\n\n// Alerta al médico\nif (doctorPhone) {\n  await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'http://TU_IP_VPS:8080/message/sendText/antinoshows-demo',\n    headers: {\n      'apikey': 'TU_EVOLUTION_API_KEY',\n      'Content-Type': 'application/json'\n    },\n    body: {\n      number: doctorPhone,\n      textMessage: {\n        text: `CANCELACIÓN: ${t.patient_name} canceló su turno. Horario disponible. Sistema Anti-NoShows — Cirujana Digital.`\n      }\n    },\n    json: true\n  });\n}\n\n// Log\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: 'https://tu-proyecto.supabase.co/rest/v1/reminder_logs',\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json',\n    'Prefer': 'return=minimal'\n  },\n  body: {\n    appointment_id: t.id,\n    reminder_type: t.last_reminder_type || '24h',\n    status: 'cancelled',\n    message_text: 'Paciente canceló turno'\n  },\n  json: true\n});\n\nreturn [{ json: { success: true, action: 'cancelled', patient: t.patient_name } }];"
+      },
+      "id": "30328df1-dd62-415b-bda7-fe176904ce4d",
+      "name": "❌ Procesar Cancelación",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const datos = $input.first().json;\n\nconst response = await this.helpers.httpRequest({\n  method: 'POST',\n  url: `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=TU_GEMINI_API_KEY`,\n  headers: { 'Content-Type': 'application/json' },\n  body: {\n    contents: [{\n      parts: [{\n        text: `Clasificar como S (confirma) o N (cancela) una cita médica. Responder SOLO la letra S o N, sin puntos ni espacios. Mensaje del paciente: ${datos.rawText}`\n      }]\n    }]\n  },\n  json: true\n});\n\nconst texto = response?.candidates?.[0]?.content?.parts?.[0]?.text || '';\nconst clasificado = texto.toUpperCase().trim();\n\nlet respuesta = 'CLASIFICAR';\nif (clasificado.startsWith('S')) respuesta = 'S';\nelse if (clasificado.startsWith('N')) respuesta = 'N';\n\nconsole.log(`Gemini clasificó: ${clasificado} → ${respuesta}`);\n\nreturn [{ json: { phone: datos.phone, rawText: datos.rawText, respuesta } }];"
+      },
+      "id": "4617c6d6-0e20-45fe-87eb-ce4807f797f5",
+      "name": "🤖 Gemini (texto libre)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -848,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.respuesta }}",
+                    "rightValue": "S",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and",
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "Confirma"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.respuesta }}",
+                    "rightValue": "N",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and",
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "Cancela"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none"
+        }
+      },
+      "id": "ad1c9ad8-6ba7-4f8a-a6c6-c1bbd31f9fa3",
+      "name": "🔀 Switch Gemini",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        -624,
+        320
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "📩 Webhook WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "🔍 Extraer y Clasificar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Extraer y Clasificar": {
+      "main": [
+        [
+          {
+            "node": "🔀 Switch S/N/Otro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔀 Switch S/N/Otro": {
+      "main": [
+        [
+          {
+            "node": "✅ Procesar Confirmación",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "❌ Procesar Cancelación",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🤖 Gemini (texto libre)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Gemini (texto libre)": {
+      "main": [
+        [
+          {
+            "node": "🔀 Switch Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔀 Switch Gemini": {
+      "main": [
+        [
+          {
+            "node": "✅ Procesar Confirmación",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "❌ Procesar Cancelación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "b6fd1829-0fc4-45bf-83e6-e364cc247415",
+  "meta": {
+    "instanceId": "664eef973d19bb526b8da347ed75b3164d5554c763ad1b5e351bf6986bf57bf4"
+  },
+  "id": "x7EdGh2a0YnMlvtC",
+  "tags": []
+}

@@ -1,0 +1,62 @@
+{
+  "name": "Anti-NoShows — Flujo F — Limpieza Demos",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours"
+            }
+          ]
+        }
+      },
+      "id": "4d76d4b6-b1c0-4823-8257-a196dedeecb1",
+      "name": "⏰ Schedule 1h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -144,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Eliminar turnos de demo con más de 25 horas de antigüedad\n// Esta base es exclusivamente de demo — todo lo que tiene +25h ya cumplió su función\n\nconst limite = new Date(Date.now() - 25 * 60 * 60000).toISOString();\nconsole.log(`Buscando turnos creados antes de: ${limite}`);\n\n// Buscar turnos viejos\nconst response = await this.helpers.httpRequest({\n  method: 'GET',\n  url: `https://tu-proyecto.supabase.co/rest/v1/appointments?select=id,patient_name,created_at&created_at=lt.${limite}`,\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json'\n  },\n  json: true\n});\n\nconst turnos = Array.isArray(response) ? response : [];\nconsole.log(`Turnos a eliminar: ${turnos.length}`);\n\nif (!turnos.length) return [];\n\nlet eliminados = 0;\nlet errores = 0;\n\nfor (const t of turnos) {\n  try {\n    // 1. Eliminar logs del turno\n    await this.helpers.httpRequest({\n      method: 'DELETE',\n      url: `https://tu-proyecto.supabase.co/rest/v1/reminder_logs?appointment_id=eq.${t.id}`,\n      headers: {\n        'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n        'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n        'Content-Type': 'application/json',\n        'Prefer': 'return=minimal'\n      },\n      json: true\n    });\n\n    // 2. Eliminar el turno\n    await this.helpers.httpRequest({\n      method: 'DELETE',\n      url: `https://tu-proyecto.supabase.co/rest/v1/appointments?id=eq.${t.id}`,\n      headers: {\n        'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n        'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n        'Content-Type': 'application/json',\n        'Prefer': 'return=minimal'\n      },\n      json: true\n    });\n\n    console.log(`Eliminado: ${t.patient_name} — ${t.id}`);\n    eliminados++;\n\n  } catch(e) {\n    console.log(`Error eliminando ${t.id}: ${e.message}`);\n    errores++;\n  }\n}\n\n// También limpiar leads viejos\ntry {\n  await this.helpers.httpRequest({\n    method: 'DELETE',\n    url: `https://tu-proyecto.supabase.co/rest/v1/leads?created_at=lt.${limite}`,\n    headers: {\n      'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n      'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n      'Content-Type': 'application/json',\n      'Prefer': 'return=minimal'\n    },\n    json: true\n  });\n  console.log('Leads viejos eliminados');\n} catch(e) {\n  console.log(`Error eliminando leads: ${e.message}`);\n}\n\nreturn [{ json: { eliminados, errores, limite } }];"
+      },
+      "id": "5ecf0ae9-c3e7-46eb-8a81-948012a56527",
+      "name": "🧹 Limpiar Demos +25h",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        96,
+        16
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "⏰ Schedule 1h": {
+      "main": [
+        [
+          {
+            "node": "🧹 Limpiar Demos +25h",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "4647deb8-bd4d-43b6-9f52-8cc7ba46125c",
+  "meta": {
+    "instanceId": "664eef973d19bb526b8da347ed75b3164d5554c763ad1b5e351bf6986bf57bf4"
+  },
+  "id": "VgdlxBcBkR9V4Zpb",
+  "tags": []
+}

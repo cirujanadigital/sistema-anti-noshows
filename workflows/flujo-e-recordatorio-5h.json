@@ -1,0 +1,87 @@
+{
+  "name": "Anti-NoShows — Flujo E — Recordatorio 5h",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "045c0e91-78ac-457c-afb0-01280d68f123",
+      "name": "⏰ Schedule 15min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -144,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ahora = new Date();\n\n// Buscar turnos con status=reminded y reminder_2h_sent=false\nconst response = await this.helpers.httpRequest({\n  method: 'GET',\n  url: 'https://tu-proyecto.supabase.co/rest/v1/appointments?select=*,doctors(name,phone_notify,timezone)&status=eq.reminded&reminder_2h_sent=eq.false',\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json'\n  },\n  json: true\n});\n\nconst turnos = Array.isArray(response) ? response : [];\nif (!turnos.length) return [];\n\nconst resultados = [];\n\nfor (const t of turnos) {\n  const doctor = t.doctors || {};\n  const tz = doctor.timezone || 'America/Argentina/Buenos_Aires';\n  const horaT = new Date(t.appointment_time);\n\n  // Hora ideal del recordatorio = turno - 5h\n  const horaRecordatorio = new Date(horaT.getTime() - 5 * 60 * 60000);\n\n  // Hora actual en la timezone del médico\n  const ahoraLocal = new Date(ahora.toLocaleString('en-US', { timeZone: tz }));\n  const horaRecordatorioLocal = new Date(horaRecordatorio.toLocaleString('en-US', { timeZone: tz }));\n\n  const horaEnDia = horaRecordatorioLocal.getHours() * 60 + horaRecordatorioLocal.getMinutes();\n  const horaMin = 8 * 60;   // 08:00\n  const horaMax = 21 * 60;  // 21:00\n\n  let debeEnviarAhora = false;\n\n  if (horaEnDia >= horaMin && horaEnDia <= horaMax) {\n    // Recordatorio cae en horario razonable\n    // Enviar si estamos en ventana de ±15min alrededor de la hora ideal\n    const diff = Math.abs(ahora.getTime() - horaRecordatorio.getTime());\n    debeEnviarAhora = diff <= 15 * 60000;\n  } else {\n    // Recordatorio cae fuera de horario\n    // Enviar el día anterior a las 20:00\n    const diaAnterior = new Date(horaT);\n    diaAnterior.setDate(diaAnterior.getDate() - 1);\n    const target = new Date(diaAnterior.toLocaleString('en-US', { timeZone: tz }));\n    target.setHours(20, 0, 0, 0);\n    const targetUTC = new Date(target.toLocaleString('en-US', { timeZone: 'UTC' }));\n    const diff = Math.abs(ahora.getTime() - targetUTC.getTime());\n    debeEnviarAhora = diff <= 15 * 60000;\n  }\n\n  if (!debeEnviarAhora) continue;\n\n  const horaLocal = horaT.toLocaleTimeString('es-AR', {\n    hour: '2-digit',\n    minute: '2-digit',\n    hour12: false,\n    timeZone: tz\n  });\n\n  const mensaje = `${t.patient_name}, le recordamos que su turno con ${doctor.name || 'su médico'} es hoy a las ${horaLocal}. Para confirmar responda S. Para cancelar responda N.`;\n\n  resultados.push({\n    json: {\n      appointment_id: t.id,\n      phone: (t.patient_phone || '').replace('+', '').replace(/\\s/g, ''),\n      message: mensaje,\n      doctor_phone: (doctor.phone_notify || '').replace('+', ''),\n      patient_name: t.patient_name\n    }\n  });\n}\n\nconsole.log(`Turnos para recordatorio 5h: ${resultados.length}`);\nreturn resultados;"
+      },
+      "id": "1175ad19-654a-4f16-9ed0-e19ecbe5499a",
+      "name": "🔍 Buscar Turnos 5h",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        96,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const datos = $input.first().json;\n\n// Enviar WhatsApp al paciente\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: 'http://TU_IP_VPS:8080/message/sendText/antinoshows-demo',\n  headers: {\n    'apikey': 'TU_EVOLUTION_API_KEY',\n    'Content-Type': 'application/json'\n  },\n  body: {\n    number: datos.phone,\n    textMessage: { text: datos.message }\n  },\n  json: true\n});\n\n// Actualizar turno — marcar reminder_2h_sent=true y last_reminder_type\nawait this.helpers.httpRequest({\n  method: 'PATCH',\n  url: `https://tu-proyecto.supabase.co/rest/v1/appointments?id=eq.${datos.appointment_id}`,\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json',\n    'Prefer': 'return=minimal'\n  },\n  body: {\n    reminder_2h_sent: true,\n    last_reminder_type: '5h'\n  },\n  json: true\n});\n\n// Log\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: 'https://tu-proyecto.supabase.co/rest/v1/reminder_logs',\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json',\n    'Prefer': 'return=minimal'\n  },\n  body: {\n    appointment_id: datos.appointment_id,\n    reminder_type: '5h',\n    status: 'sent',\n    message_text: datos.message\n  },\n  json: true\n});\n\nreturn [{ json: { success: true, patient: datos.patient_name } }];"
+      },
+      "id": "e3635db6-5368-4c8f-bbd0-ee535ebca35c",
+      "name": "📱 Enviar Recordatorio 5h",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        336,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "⏰ Schedule 15min": {
+      "main": [
+        [
+          {
+            "node": "🔍 Buscar Turnos 5h",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Buscar Turnos 5h": {
+      "main": [
+        [
+          {
+            "node": "📱 Enviar Recordatorio 5h",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "51dce750-7b25-45c7-b8e8-b94497a349ce",
+  "meta": {
+    "instanceId": "664eef973d19bb526b8da347ed75b3164d5554c763ad1b5e351bf6986bf57bf4"
+  },
+  "id": "zVuDCZzzmgiLfILS",
+  "tags": []
+}

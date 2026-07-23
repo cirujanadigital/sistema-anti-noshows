@@ -1,0 +1,83 @@
+{
+  "name": "Anti-NoShows — Flujo D — Confirmación al Agendar",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "new-appointment",
+        "options": {}
+      },
+      "id": "01d898cc-c750-494b-985d-fb1b52eb2b6a",
+      "name": "📩 Webhook Nuevo Turno",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -192,
+        0
+      ],
+      "webhookId": "new-appointment"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\n\nconst record = body.body?.record || body.record || body;\n\nif (!record.id || !record.patient_phone || !record.doctor_id) {\n  console.log('Payload incompleto — ignorando');\n  return [];\n}\n\nconst response = await this.helpers.httpRequest({\n  method: 'GET',\n  url: `https://tu-proyecto.supabase.co/rest/v1/doctors?id=eq.${record.doctor_id}&select=name,timezone`,\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json'\n  },\n  json: true\n});\n\nconst doctores = Array.isArray(response) ? response : [];\nif (!doctores.length) return [];\n\nconst doctor = doctores[0];\nconst tz = doctor.timezone || 'America/Argentina/Buenos_Aires';\n\nconst diaLocal = new Date(record.appointment_time)\n  .toLocaleDateString('es-AR', {\n    weekday: 'long',\n    day: '2-digit',\n    month: '2-digit',\n    timeZone: tz\n  });\n\nconst horaLocal = new Date(record.appointment_time)\n  .toLocaleTimeString('es-AR', {\n    hour: '2-digit',\n    minute: '2-digit',\n    hour12: false,\n    timeZone: tz\n  });\n\nconst diaCapitalizado = diaLocal.charAt(0).toUpperCase() + diaLocal.slice(1);\n\n// Detectar si es turno demo (menos de 1 hora desde ahora)\nconst ahora = new Date();\nconst diffHoras = (new Date(record.appointment_time) - ahora) / (1000 * 60 * 60);\nconst esDemo = diffHoras < 1;\n\nconst mensaje = esDemo\n  ? `Hola ${record.patient_name}, este es un mensaje de demostración del Sistema Anti-NoShows. En un consultorio real, su turno con ${doctor.name} quedaría confirmado para hoy a las ${horaLocal}. Responda S para confirmar o N para cancelar.`\n  : `Hola ${record.patient_name}, su turno con ${doctor.name} quedó registrado para el ${diaCapitalizado} a las ${horaLocal}. Le enviaremos un recordatorio el día anterior.`;\n\nreturn [{\n  json: {\n    appointment_id: record.id,\n    phone: (record.patient_phone || '').replace('+', '').replace(/\\s/g, ''),\n    message: mensaje\n  }\n}];"
+      },
+      "id": "be6041a1-9ad3-46c4-a1b2-f60e57d8ef23",
+      "name": "⚙️ Preparar Mensaje",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const datos = $input.first().json;\n\n// 1. Mensaje de confirmación al agendar\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: 'http://TU_IP_VPS:8080/message/sendText/antinoshows-demo',\n  headers: { 'apikey': 'TU_EVOLUTION_API_KEY', 'Content-Type': 'application/json' },\n  body: { number: datos.phone, textMessage: { text: datos.message } },\n  json: true\n});\n\n// 2. Marcar como reminded\nawait this.helpers.httpRequest({\n  method: 'PATCH',\n  url: `https://tu-proyecto.supabase.co/rest/v1/appointments?id=eq.${datos.appointment_id}`,\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json',\n    'Prefer': 'return=minimal'\n  },\n  body: { status: 'reminded', reminder_24h_sent: true, last_reminder_type: '24h' },\n  json: true\n});\n\n// 3. Log\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: 'https://tu-proyecto.supabase.co/rest/v1/reminder_logs',\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json',\n    'Prefer': 'return=minimal'\n  },\n  body: { appointment_id: datos.appointment_id, reminder_type: 'agnd', status: 'sent', message_text: datos.message },\n  json: true\n});\n\n// 4. Esperar 10 segundos\nawait new Promise(resolve => setTimeout(resolve, 10000));\n\n// 5. Mensaje explicativo con ambas opciones simuladas\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: 'http://TU_IP_VPS:8080/message/sendText/antinoshows-demo',\n  headers: { 'apikey': 'TU_EVOLUTION_API_KEY', 'Content-Type': 'application/json' },\n  body: {\n    number: datos.phone,\n    textMessage: {\n      text: `Así funciona el sistema:\\n\\n✅ Si el paciente responde S:\\n\"Gracias ${datos.patient_name}. Turno confirmado. Lo esperamos a la hora acordada.\"\\n\\n❌ Si el paciente responde N:\\n\"Entendemos. Su turno ha sido cancelado. Para reagendar comuníquese con el consultorio.\"\\n— y usted recibe una alerta inmediata con el horario disponible.\\n\\nSistema Anti-NoShows — Cirujana Digital.`\n    }\n  },\n  json: true\n});\n\n// 6. Confirmar el turno en Supabase\nawait this.helpers.httpRequest({\n  method: 'PATCH',\n  url: `https://tu-proyecto.supabase.co/rest/v1/appointments?id=eq.${datos.appointment_id}`,\n  headers: {\n    'apikey': 'TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Authorization': 'Bearer TU_SUPABASE_SERVICE_ROLE_KEY',\n    'Content-Type': 'application/json',\n    'Prefer': 'return=minimal'\n  },\n  body: { status: 'confirmed', patient_response: 'SI' },\n  json: true\n});\n\nreturn [{ json: { success: true, phone: datos.phone } }];"
+      },
+      "id": "8fe2a4d4-2e8c-4b1b-b47f-9c2e6076b6b6",
+      "name": "📱 Enviar Confirmación",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        288,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "📩 Webhook Nuevo Turno": {
+      "main": [
+        [
+          {
+            "node": "⚙️ Preparar Mensaje",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚙️ Preparar Mensaje": {
+      "main": [
+        [
+          {
+            "node": "📱 Enviar Confirmación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "09b5053b-4ded-4e1e-9312-45f11889ff23",
+  "meta": {
+    "instanceId": "664eef973d19bb526b8da347ed75b3164d5554c763ad1b5e351bf6986bf57bf4"
+  },
+  "id": "cmxyJwjUEpEXcomr",
+  "tags": []
+}

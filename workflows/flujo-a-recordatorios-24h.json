@@ -1,0 +1,247 @@
+{
+  "name": "Anti-NoShows — Flujo A — Recordatorios",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "130e3220-4ddf-461f-ad9f-18399b8171f2",
+      "name": "⏰ Schedule 15min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        1344,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://tu-proyecto.supabase.co/rest/v1/appointments?select=*,doctors(name,phone_notify,email_notify,timezone)&status=eq.scheduled&reminder_24h_sent=eq.false",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "TU_SUPABASE_SERVICE_ROLE_KEY"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer TU_SUPABASE_SERVICE_ROLE_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "cf0ebeaa-04f4-46a9-a585-b68a8c08b717",
+      "name": "📋 GET Turnos (Supabase)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1584,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ahora = new Date();\nconst desde = new Date(ahora.getTime() + (23 * 60 + 45) * 60000);\nconst hasta = new Date(ahora.getTime() + (24 * 60 + 15) * 60000);\n\n// n8n ya separó los items — procesamos cada uno individualmente\nconst items = $input.all();\nconst resultados = [];\n\nfor (const item of items) {\n  const t = item.json;\n\n  const hora = new Date(t.appointment_time);\n  if (hora < desde || hora > hasta) continue;\n\n  const doctor = t.doctors || {};\n  const tz = doctor.timezone || 'America/Argentina/Buenos_Aires';\n\n const horaLocal = new Date(t.appointment_time)\n  .toLocaleTimeString('es-AR', {\n    hour: '2-digit',\n    minute: '2-digit',\n    hour12: false,\n    timeZone: tz\n  });\n\n  const diaLocal = new Date(t.appointment_time)\n    .toLocaleDateString('es-AR', {\n      weekday: 'long',\n      day: '2-digit',\n      month: '2-digit',\n      timeZone: tz\n    });\n\n  const diaCapitalizado = diaLocal.charAt(0).toUpperCase() + diaLocal.slice(1);\n\n  const mensaje =\n    `Hola ${t.patient_name}, le recordamos su turno con ` +\n    `el/la ${doctor.name || 'su médico'} ` +\n    `el ${diaCapitalizado} a las ${horaLocal}. ` +\n    `Para confirmar responda S. Para cancelar responda N.`;\n\n  resultados.push({\n    json: {\n      appointment_id: t.id,\n      phone: (t.patient_phone || '').replace('+', '').replace(/\\s/g, ''),\n      message: mensaje,\n      doctor_phone: (doctor.phone_notify || '').replace('+', '').replace(/\\s/g, ''),\n      doctor_email: doctor.email_notify || '',\n      patient_name: t.patient_name\n    }\n  });\n}\n\nif (resultados.length === 0) {\n  return [];\n}\n\nreturn resultados;"
+      },
+      "id": "11a4736f-a86e-446a-8e17-c9fdbeeea9c3",
+      "name": "🔍 Filtrar Ventana 24h",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1824,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://TU_IP_VPS:8080/message/sendText/antinoshows-demo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "TU_EVOLUTION_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"number\": \"{{ $json.phone }}\",\n  \"textMessage\": {\n    \"text\": \"{{ $json.message }}\"\n  }\n}",
+        "options": {}
+      },
+      "id": "bcd79c92-1bcf-40c4-8520-99aacf6b1b60",
+      "name": "📱 WhatsApp (Evolution)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2064,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://tu-proyecto.supabase.co/rest/v1/appointments?id=eq.{{ $('🔍 Filtrar Ventana 24h').item.json.appointment_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "TU_SUPABASE_SERVICE_ROLE_KEY"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer TU_SUPABASE_SERVICE_ROLE_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"reminder_24h_sent\": true,\n  \"status\": \"reminded\",\n  \"last_reminder_type\": \"24h\"\n}",
+        "options": {}
+      },
+      "id": "4b88a9b0-10ae-42f6-9037-64070ef4c084",
+      "name": "✅ Update Turno (Supabase)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2304,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://tu-proyecto.supabase.co/rest/v1/reminder_logs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "TU_SUPABASE_SERVICE_ROLE_KEY"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer TU_SUPABASE_SERVICE_ROLE_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"appointment_id\": \"{{ $('🔍 Filtrar Ventana 24h').item.json.appointment_id }}\",\n  \"reminder_type\": \"24h\",\n  \"status\": \"sent\",\n  \"message_text\": \"{{ $('🔍 Filtrar Ventana 24h').item.json.message }}\"\n}",
+        "options": {}
+      },
+      "id": "92a2892d-549c-4383-a250-586922483503",
+      "name": "📝 Create Log (Supabase)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2544,
+        96
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "⏰ Schedule 15min": {
+      "main": [
+        [
+          {
+            "node": "📋 GET Turnos (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📋 GET Turnos (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "🔍 Filtrar Ventana 24h",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Filtrar Ventana 24h": {
+      "main": [
+        [
+          {
+            "node": "📱 WhatsApp (Evolution)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📱 WhatsApp (Evolution)": {
+      "main": [
+        [
+          {
+            "node": "✅ Update Turno (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Update Turno (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "📝 Create Log (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "421a3e28-bcdd-40a5-a469-d05a97bffed0",
+  "meta": {
+    "instanceId": "664eef973d19bb526b8da347ed75b3164d5554c763ad1b5e351bf6986bf57bf4"
+  },
+  "id": "cJhekMlyyzTQkEs9",
+  "tags": []
+}
